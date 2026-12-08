@@ -1,11 +1,15 @@
 package com.ds3connect
 
 import android.app.Activity
+import android.app.PendingIntent
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.InputDevice
@@ -21,9 +25,41 @@ class MainActivity : Activity() {
     private lateinit var usbInfo: TextView
     private lateinit var bluetoothInfo: TextView
     private lateinit var inputInfo: TextView
+    private lateinit var pairingInfo: TextView
+
+    private val usbPermissionAction = "com.ds3connect.USB_PERMISSION"
+
+    private val usbPermissionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != usbPermissionAction) return
+            val device = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+            }
+            if (device == null) {
+                pairingInfo.text = "Périphérique USB non transmis par Android."
+                return
+            }
+            val manager = getSystemService(Context.USB_SERVICE) as UsbManager
+            if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+                readDs3Addresses(manager, device)
+            } else {
+                pairingInfo.text = "Autorisation USB refusée. Aucune donnée n'a été lue."
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val filter = IntentFilter(usbPermissionAction)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(usbPermissionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(usbPermissionReceiver, filter)
+        }
         createScreen()
         refreshUsb()
         refreshBluetooth()
@@ -55,6 +91,15 @@ class MainActivity : Activity() {
             this.text = "Actualiser USB OTG"
             setOnClickListener { refreshUsb() }
         })
+        content.addView(Button(this).apply {
+            this.text = "Lire les adresses Bluetooth de la DS3"
+            setOnClickListener { requestDs3UsbRead() }
+        })
+        pairingInfo = text(
+            "Diagnostic DS3 : branche la manette en USB OTG, puis lance la lecture. Cette opération est en lecture seule.",
+            14f, 0xFFD3E1F5.toInt()
+        )
+        content.addView(pairingInfo)
 
         content.addView(text("BLUETOOTH", 18f))
         bluetoothInfo = text("État Bluetooth inconnu", 14f, 0xFFD3E1F5.toInt())
@@ -77,19 +122,57 @@ class MainActivity : Activity() {
 
         content.addView(text("GUIDE DE DÉMARRAGE", 18f))
         content.addView(text(
-            "1. Branche la manette avec un adaptateur USB OTG et un câble USB de données.\n" +
+            "1. Branche la DualShock 3 avec un adaptateur USB OTG et un câble USB de données.\n" +
             "2. Accepte l'autorisation USB si Android l'affiche.\n" +
-            "3. Appuie sur les boutons pour vérifier si Android transmet les entrées.\n" +
-            "4. Pour le Bluetooth, ouvre les paramètres Android.\n\n" +
-            "Note : la connexion Bluetooth spéciale de la DualShock 3 n'est pas garantie par Android standard et peut demander une méthode compatible spécifique.",
+            "3. Appuie sur « Lire les adresses Bluetooth de la DS3 ».\n" +
+            "4. Cette version ne modifie pas encore l'adresse d'association et ne prétend pas connecter la manette en Bluetooth.\n\n" +
+            "La prise en charge Bluetooth directe sur Android 11 reste à valider.",
             14f, 0xFF9BAFC8.toInt()
         ))
         setContentView(ScrollView(this).apply { addView(content) })
     }
 
+    private fun requestDs3UsbRead() {
+        val manager = getSystemService(Context.USB_SERVICE) as UsbManager
+        val device = manager.deviceList.values.firstOrNull {
+            (0 until it.interfaceCount).any { index ->
+                it.getInterface(index).interfaceClass == 3
+            }
+        }
+        if (device == null) {
+            pairingInfo.text = "Aucun périphérique USB HID détecté. Vérifie l'OTG et le câble USB de données."
+            return
+        }
+        if (manager.hasPermission(device)) {
+            readDs3Addresses(manager, device)
+            return
+        }
+        pairingInfo.text = "Demande d'autorisation USB à Android…"
+        val permissionIntent = PendingIntent.getBroadcast(
+            this,
+            0,
+            Intent(usbPermissionAction).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        )
+        manager.requestPermission(device, permissionIntent)
+    }
+
+    private fun readDs3Addresses(manager: UsbManager, device: UsbDevice) {
+        pairingInfo.text = "Lecture des rapports USB HID…"
+        try {
+            val addresses = Ds3UsbFeatureReports.readAddresses(manager, device)
+            pairingInfo.text =
+                "Adresse Bluetooth de la manette : ${addresses.controllerBluetoothAddress ?: "illisible"}\n" +
+                "Adresse hôte mémorisée : ${addresses.pairedHostBluetoothAddress ?: "illisible"}\n\n" +
+                "Lecture terminée. Aucune donnée de la manette n'a été modifiée."
+        } catch (error: Exception) {
+            pairingInfo.text = "Lecture USB impossible : ${error.message ?: error.javaClass.simpleName}"
+        }
+    }
+
     private fun refreshUsb() {
         val manager = getSystemService(Context.USB_SERVICE) as UsbManager
-        val devices: HashMap<String, UsbDevice> = manager.deviceList
+        val devices = manager.deviceList
         if (devices.isEmpty()) {
             usbInfo.text = "Aucun périphérique USB détecté. Vérifie l'OTG et le câble de données."
             status.text = "ÉTAT : aucun périphérique USB détecté"
@@ -115,6 +198,11 @@ class MainActivity : Activity() {
         super.onResume()
         if (::bluetoothInfo.isInitialized) refreshBluetooth()
         if (::usbInfo.isInitialized) refreshUsb()
+    }
+
+    override fun onDestroy() {
+        unregisterReceiver(usbPermissionReceiver)
+        super.onDestroy()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
