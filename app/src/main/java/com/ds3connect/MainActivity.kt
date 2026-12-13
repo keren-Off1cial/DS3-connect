@@ -164,6 +164,8 @@ class MainActivity : Activity() {
             pairingInfo.text =
                 "Adresse Bluetooth de la manette : ${addresses.controllerBluetoothAddress ?: "illisible"}\n" +
                 "Adresse hôte mémorisée : ${addresses.pairedHostBluetoothAddress ?: "illisible"}\n\n" +
+                "INTERPRÉTATION : la première adresse identifie la manette. La deuxième est l'adresse Bluetooth de l'hôte enregistrée dans la manette lors d'une association précédente. Elle peut correspondre à ton ancien ordinateur, mais il faut comparer avec l'adresse Bluetooth de cet ordinateur pour le confirmer.\n\n" +
+                "IMPORTANT : cette lecture est uniquement informative. Elle ne change pas l'adresse d'association et ne connecte pas encore la manette en Bluetooth.\n\n" +
                 "Lecture terminée. Aucune donnée de la manette n'a été modifiée."
         } catch (error: Exception) {
             pairingInfo.text = "Lecture USB impossible : ${error.message ?: error.javaClass.simpleName}"
