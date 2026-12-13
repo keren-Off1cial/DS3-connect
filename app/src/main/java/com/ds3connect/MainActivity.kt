@@ -1,12 +1,15 @@
 package com.ds3connect
 
+import android.Manifest
 import android.app.Activity
 import android.app.PendingIntent
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
@@ -24,10 +27,12 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var usbInfo: TextView
     private lateinit var bluetoothInfo: TextView
+    private lateinit var diagnosticInfo: TextView
     private lateinit var inputInfo: TextView
     private lateinit var pairingInfo: TextView
 
     private val usbPermissionAction = "com.ds3connect.USB_PERMISSION"
+    private val bluetoothPermissionRequest = 2101
 
     private val usbPermissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -63,6 +68,7 @@ class MainActivity : Activity() {
         createScreen()
         refreshUsb()
         refreshBluetooth()
+        runBluetoothDiagnostic()
     }
 
     private fun createScreen() {
@@ -106,16 +112,30 @@ class MainActivity : Activity() {
         content.addView(bluetoothInfo)
         content.addView(Button(this).apply {
             this.text = "Actualiser Bluetooth"
-            setOnClickListener { refreshBluetooth() }
+            setOnClickListener {
+                refreshBluetooth()
+                runBluetoothDiagnostic()
+            }
         })
         content.addView(Button(this).apply {
             this.text = "Paramètres Bluetooth Android"
             setOnClickListener { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
         })
 
+        content.addView(text("DIAGNOSTIC SANS ROOT", 18f))
+        diagnosticInfo = text(
+            "Appuie sur « Lancer le diagnostic » pour examiner les informations Bluetooth accessibles à une application normale.",
+            14f, 0xFFD3E1F5.toInt()
+        )
+        content.addView(diagnosticInfo)
+        content.addView(Button(this).apply {
+            this.text = "Lancer le diagnostic Bluetooth"
+            setOnClickListener { runBluetoothDiagnostic() }
+        })
+
         content.addView(text("TEST DES COMMANDES", 18f))
         inputInfo = text(
-            "Branche une manette reconnue par Android, puis appuie sur ses boutons ou déplace ses sticks.",
+            "Les manettes reconnues par Android apparaîtront ici lorsqu'elles enverront des commandes.",
             14f, 0xFFD3E1F5.toInt()
         )
         content.addView(inputInfo)
@@ -124,9 +144,9 @@ class MainActivity : Activity() {
         content.addView(text(
             "1. Branche la DualShock 3 avec un adaptateur USB OTG et un câble USB de données.\n" +
             "2. Accepte l'autorisation USB si Android l'affiche.\n" +
-            "3. Appuie sur « Lire les adresses Bluetooth de la DS3 ».\n" +
-            "4. Cette version ne modifie pas encore l'adresse d'association et ne prétend pas connecter la manette en Bluetooth.\n\n" +
-            "La prise en charge Bluetooth directe sur Android 11 reste à valider.",
+            "3. Lis les adresses Bluetooth de la DS3.\n" +
+            "4. Lance le diagnostic Bluetooth pour examiner le Redmi.\n\n" +
+            "Cette version ne change aucune adresse et ne tente pas encore de connexion Bluetooth.",
             14f, 0xFF9BAFC8.toInt()
         ))
         setContentView(ScrollView(this).apply { addView(content) })
@@ -164,9 +184,8 @@ class MainActivity : Activity() {
             pairingInfo.text =
                 "Adresse Bluetooth de la manette : ${addresses.controllerBluetoothAddress ?: "illisible"}\n" +
                 "Adresse hôte mémorisée : ${addresses.pairedHostBluetoothAddress ?: "illisible"}\n\n" +
-                "INTERPRÉTATION : la première adresse identifie la manette. La deuxième est l'adresse Bluetooth de l'hôte enregistrée dans la manette lors d'une association précédente. Elle peut correspondre à ton ancien ordinateur, mais il faut comparer avec l'adresse Bluetooth de cet ordinateur pour le confirmer.\n\n" +
-                "IMPORTANT : cette lecture est uniquement informative. Elle ne change pas l'adresse d'association et ne connecte pas encore la manette en Bluetooth.\n\n" +
-                "Lecture terminée. Aucune donnée de la manette n'a été modifiée."
+                "La première adresse identifie la manette. La deuxième est l'adresse de l'hôte enregistrée lors d'une association précédente.\n\n" +
+                "Lecture uniquement informative : aucune adresse n'a été modifiée."
         } catch (error: Exception) {
             pairingInfo.text = "Lecture USB impossible : ${error.message ?: error.javaClass.simpleName}"
         }
@@ -191,8 +210,90 @@ class MainActivity : Activity() {
         val adapter = manager.adapter
         bluetoothInfo.text = when {
             adapter == null -> "Bluetooth indisponible sur cet appareil."
-            adapter.isEnabled -> "Bluetooth activé. Ouvre les paramètres pour voir les appareils associés."
+            adapter.isEnabled -> "Bluetooth activé."
             else -> "Bluetooth désactivé. Active-le dans les paramètres Android."
+        }
+    }
+
+    private fun runBluetoothDiagnostic() {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            diagnosticInfo.text = "Android demande l'autorisation Bluetooth « Appareils à proximité » pour lire les appareils associés."
+            requestPermissions(
+                arrayOf(Manifest.permission.BLUETOOTH_CONNECT),
+                bluetoothPermissionRequest
+            )
+            return
+        }
+
+        try {
+            val manager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+            val adapter = manager.adapter
+            if (adapter == null) {
+                diagnosticInfo.text = "Résultat : aucun adaptateur Bluetooth accessible sur ce téléphone."
+                return
+            }
+
+            val lines = mutableListOf<String>()
+            lines += "Adaptateur Bluetooth : présent"
+            lines += "Bluetooth activé : ${if (adapter.isEnabled) "oui" else "non"}"
+
+            if (adapter.isEnabled) {
+                val bonded = adapter.bondedDevices
+                lines += "Appareils déjà associés : ${bonded.size}"
+                if (bonded.isEmpty()) {
+                    lines += "Aucun appareil associé enregistré par Android."
+                } else {
+                    bonded.forEach { device ->
+                        val kind = when (device.type) {
+                            BluetoothDevice.DEVICE_TYPE_CLASSIC -> "Bluetooth classique"
+                            BluetoothDevice.DEVICE_TYPE_LE -> "Bluetooth Low Energy"
+                            BluetoothDevice.DEVICE_TYPE_DUAL -> "Bluetooth classique + LE"
+                            else -> "Type inconnu"
+                        }
+                        lines += "• ${device.name ?: "Nom indisponible"} — ${device.address} — $kind"
+                    }
+                }
+            } else {
+                lines += "Active le Bluetooth puis relance le diagnostic pour lire les appareils associés."
+            }
+
+            val controllers = InputDevice.getDeviceIds().mapNotNull { id ->
+                InputDevice.getDevice(id)
+            }.filter { device ->
+                (device.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                    (device.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+            }
+            lines += "Manettes reconnues comme périphériques d'entrée : ${controllers.size}"
+            controllers.forEach { device ->
+                lines += "• ${device.name} (VID ${device.vendorId}, PID ${device.productId})"
+            }
+
+            lines += ""
+            lines += "Limite Android : l'API publique ne donne pas à une application ordinaire le contrôle du profil HID Host interne. Ce diagnostic ne peut donc pas certifier à lui seul que la connexion DualShock 3 sera possible."
+            lines += "Adresse Bluetooth du téléphone : non lue par l'application, car Android protège cette donnée."
+
+            diagnosticInfo.text = lines.joinToString("\n")
+        } catch (security: SecurityException) {
+            diagnosticInfo.text = "Permission Bluetooth manquante : ${security.message ?: "accès refusé par Android"}"
+        } catch (error: Exception) {
+            diagnosticInfo.text = "Diagnostic impossible : ${error.message ?: error.javaClass.simpleName}"
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == bluetoothPermissionRequest) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                runBluetoothDiagnostic()
+            } else {
+                diagnosticInfo.text = "Autorisation refusée. Le diagnostic Bluetooth est limité tant que cette permission n'est pas accordée."
+            }
         }
     }
 
