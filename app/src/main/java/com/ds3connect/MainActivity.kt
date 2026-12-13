@@ -273,14 +273,21 @@ class MainActivity : Activity() {
                 lines += "Active le Bluetooth puis relance le diagnostic pour lire les appareils associés."
             }
 
-            val controllers = InputDevice.getDeviceIds().mapNotNull { id ->
-                InputDevice.getDevice(id)
-            }.filter { device ->
-                (device.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-                    (device.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+            val controllers = mutableListOf<InputDevice>()
+            for (deviceId in InputDevice.getDeviceIds()) {
+                val inputDevice: InputDevice? = InputDevice.getDevice(deviceId)
+                if (inputDevice != null) {
+                    val sources: Int = inputDevice.getSources()
+                    val isGameController =
+                        (sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                        (sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+                    if (isGameController) {
+                        controllers.add(inputDevice)
+                    }
+                }
             }
             lines += "Manettes reconnues comme périphériques d'entrée : ${controllers.size}"
-            controllers.forEach { device ->
+            for (device in controllers) {
                 lines += "• ${device.name} (VID ${device.vendorId}, PID ${device.productId})"
             }
 
