@@ -208,10 +208,24 @@ class MainActivity : Activity() {
     private fun refreshBluetooth() {
         val manager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         val adapter = manager.adapter
-        bluetoothInfo.text = when {
-            adapter == null -> "Bluetooth indisponible sur cet appareil."
-            adapter.isEnabled -> "Bluetooth activé."
-            else -> "Bluetooth désactivé. Active-le dans les paramètres Android."
+        if (adapter == null) {
+            bluetoothInfo.text = "Bluetooth indisponible sur cet appareil."
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 31 &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            bluetoothInfo.text = "Autorisation « Appareils à proximité » nécessaire pour lire l'état Bluetooth."
+            return
+        }
+        bluetoothInfo.text = try {
+            if (adapter.isEnabled) {
+                "Bluetooth activé."
+            } else {
+                "Bluetooth désactivé. Active-le dans les paramètres Android."
+            }
+        } catch (security: SecurityException) {
+            "Android a refusé l'accès à l'état Bluetooth : permission nécessaire."
         }
     }
 
